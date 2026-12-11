@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "taintscope": {
+      "command": "python3",
+      "args": ["-m", "taintscope.mcp_server"]
+    }
+  }
+}

@@ -9,4 +9,4 @@ optionally post-filtered by an LLM-based exploitability classifier that
 mimics the false-positive reduction shown in recent SAST research.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

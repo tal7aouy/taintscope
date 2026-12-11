@@ -1,0 +1,31 @@
+---
+description: Audit PHP/Python for injection bugs with the TaintScope MCP server (source-to-sink taint analysis). Use when asked to find security bugs, review for vulnerabilities, or check a handler for SQLi/RCE/XSS/SSRF.
+globs:
+  - "**/*.php"
+  - "**/*.py"
+alwaysApply: false
+---
+
+# TaintScope auditing
+
+When the user asks to find security bugs, audit code, or review for
+vulnerabilities in PHP/Python, use the **TaintScope** MCP tools rather than
+grepping by hand:
+
+- `taint_scan` — scan files/dirs; returns CWE-tagged source→sink findings.
+- `taint_scan_source` — scan a snippet already in context (set `lang`).
+- `taint_rules` / `taint_categories` — what the engine models; CWE/OWASP table.
+
+Workflow (see `skills/taint-hunt/SKILL.md` for the full version):
+
+1. Call `taint_scan` on the target path (set `min_severity` if the user gave a floor).
+2. For every finding, **open the cited `source_location` and `sink_location`
+   and read the code** — never report a flow you haven't confirmed.
+3. Drop false positives: a sanitizer, cast, parameterized query, or
+   framework auto-escaping between source and sink means it's not exploitable.
+4. Report survivors ranked by severity, each with its CWE and a concrete
+   impact sentence. A clean scan means "no findings in the modeled
+   sources/sinks", not "the code is secure" — note any coverage gaps.
+
+Authorized use only: this analyzes source you own or may audit; it does not
+attack live systems.

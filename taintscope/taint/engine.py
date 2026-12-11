@@ -27,6 +27,7 @@ from ..ast.php_parser import PhpParser, extract_functions as php_funcs
 from ..ast.py_parser import PyParser, extract_functions as py_funcs
 from ..config import settings
 from ..graph.call_graph import CallGraph
+from .categories import info_for, severity_for
 from .flow import DataFlowPath, TaintState
 from .rules import Rules, default_php_rules, default_py_rules
 
@@ -47,21 +48,47 @@ class Finding:
     source_location: Optional[str]
     flow: str  # rendered data-flow path
     severity: str = "High"
+    # Category metadata (CWE / OWASP), populated at report time.
+    cwe: str = ""
+    owasp: str = ""
+    title: str = ""
+    remediation: str = ""
+    # How much to trust this finding without human/agent review:
+    #   "firm"         — a concrete data-flow the engine traced (still verify);
+    #   "needs-review" — a heuristic candidate (missing-guard, weak-crypto
+    #                    context) that an agent/human must judge in context.
+    confidence: str = "firm"
+    detector: str = "taint"  # which analyzer produced it
     # Filled in by the LLM classifier when enabled.
     llm_verdict: Optional[str] = None
     llm_confidence: Optional[float] = None
     llm_reasoning: Optional[str] = None
 
+    @property
+    def message(self) -> str:
+        """One-line, human-readable description of the finding."""
+        return (
+            f"{self.title or self.category}: untrusted input from {self.source} "
+            f"reaches {self.sink}() without sanitization ({self.cwe})."
+        )
+
     def to_dict(self) -> dict:
         return {
             "language": self.language,
             "category": self.category,
+            "title": self.title,
+            "cwe": self.cwe,
+            "owasp": self.owasp,
             "sink": self.sink,
             "source": self.source,
             "sink_location": self.sink_location,
             "source_location": self.source_location,
             "flow": self.flow,
             "severity": self.severity,
+            "confidence": self.confidence,
+            "detector": self.detector,
+            "message": self.message,
+            "remediation": self.remediation,
             "llm_verdict": self.llm_verdict,
             "llm_confidence": self.llm_confidence,
             "llm_reasoning": self.llm_reasoning,
@@ -80,10 +107,17 @@ class TaintEngine:
         php_rules: Optional[Rules] = None,
         py_rules: Optional[Rules] = None,
         max_call_depth: Optional[int] = None,
+        enable_analyzers: bool = False,
+        profile_name: Optional[str] = None,
     ) -> None:
         self.php_rules = php_rules or default_php_rules()
         self.py_rules = py_rules or default_py_rules()
         self.max_call_depth = max_call_depth or settings.max_call_depth
+        # Structural analyzers (crypto, access-control, CSRF) run after taint
+        # when enabled; profile_name forces a framework profile (else detected).
+        self.enable_analyzers = enable_analyzers
+        self.profile_name = profile_name
+        self.profile = None
         self.call_graph = CallGraph()
         self.findings: List[Finding] = []
         # function key -> language
@@ -139,6 +173,15 @@ class TaintEngine:
             self._enqueue(key)
 
         self._drain_worklist()
+
+        # Structural analyzers (framework-aware): access control, CSRF, crypto.
+        if self.enable_analyzers:
+            from ..analyzers import run_analyzers
+            from ..frameworks import detect_profile, get_profile
+
+            self.profile = get_profile(self.profile_name) if self.profile_name else detect_profile(programs)
+            self.findings.extend(run_analyzers(all_funcs, programs, self.profile))
+
         return self.findings
 
     # -- worklist --------------------------------------------------------
@@ -448,6 +491,13 @@ class TaintEngine:
         # Evaluate argument taint states.
         arg_states = [self._eval_taint(a, env, ctx, depth) for a in args]
 
+        # 0) Call-style source? e.g. input(), getenv() -> return value tainted.
+        src = ctx.rules.source_call_for(callee_name)
+        if src:
+            origin = f"{callee_name}()"
+            loc = str(node.location) if node.location else None
+            return TaintState(var=origin, origin=origin, origin_location=loc)
+
         # 1) Sanitizer? -> result is clean for that category (and we drop
         #    taint entirely if the sanitizer is category-agnostic).
         sanitizer = ctx.rules.sanitizer_for(callee_name)
@@ -544,6 +594,7 @@ class TaintEngine:
         flow.add(f"taint reaches sink {sink.name}({state.var})",
                  location=str(sink_arg.location) if sink_arg.location else None,
                  node_kind=sink.name)
+        meta = info_for(sink.category)
         finding = Finding(
             language=ctx.lang,
             category=sink.category,
@@ -552,7 +603,11 @@ class TaintEngine:
             sink_location=str(sink_arg.location) if sink_arg.location else None,
             source_location=state.origin_location,
             flow=flow.render(),
-            severity=_severity_for(sink.category),
+            severity=meta.severity,
+            cwe=meta.cwe,
+            owasp=meta.owasp,
+            title=meta.title,
+            remediation=meta.remediation,
         )
         # Deduplicate by (language, sink, source, sink_location).
         key = (finding.language, finding.sink, finding.source, finding.sink_location)
@@ -622,17 +677,6 @@ def _join_state(a: Optional[TaintState], b: Optional[TaintState]) -> Optional[Ta
 
 def _freeze_incoming(incoming: Dict[str, TaintState]) -> frozenset:
     return frozenset((k, s.var, s.origin, s.sanitized_for) for k, s in incoming.items())
-
-
-def _severity_for(category: str) -> str:
-    return {
-        "RCE": "Critical",
-        "SQLi": "High",
-        "Deserialization": "Critical",
-        "LFI": "High",
-        "HeaderInjection": "Medium",
-        "XSS": "Medium",
-    }.get(category, "High")
 
 
 def _render_py_expr(node: Optional[Node]) -> str:

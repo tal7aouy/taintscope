@@ -1,0 +1,23 @@
+{
+  "_comment": "Example custom rules. Pass with: taintscope scan ./src --rules examples/custom-rules.json. Entries are ADDED to the built-in rules, never replacing them. Each entry needs at least name + category; 'patterns' defaults to [name]. Categories must exist in taintscope/taint/categories.py (SQLi, RCE, XSS, LFI, SSRF, OpenRedirect, Deserialization, HeaderInjection).",
+
+  "php": {
+    "sources": [
+      { "name": "my_framework_input", "category": "http", "is_call": true }
+    ],
+    "sinks": [
+      { "name": "twig_render_raw", "category": "XSS", "tainted_arg": 0 },
+      { "name": "my_orm_raw_query", "category": "SQLi", "tainted_arg": 0 }
+    ],
+    "sanitizers": [
+      { "name": "my_html_purifier", "category": "XSS" }
+    ]
+  },
+
+  "python": {
+    "sinks": [
+      { "name": "run_shell", "category": "RCE", "tainted_arg": 0 },
+      { "name": "fetch_url", "category": "SSRF", "tainted_arg": 0 }
+    ]
+  }
+}

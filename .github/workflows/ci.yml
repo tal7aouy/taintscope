@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.9", "3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.1"
+          tools: composer
+
+      - name: Install Python package
+        run: pip install -e ".[dev]"
+
+      - name: Install PHP AST front-end
+        run: composer install --no-interaction --working-dir=php-ast
+
+      - name: Run tests
+        run: pytest -q
+
+      - name: Smoke-test the CLI (self-scan, SARIF)
+        run: |
+          taintscope scan examples/ --sarif taintscope.sarif --fail-on never
+          python -c "import json; json.load(open('taintscope.sarif'))"
