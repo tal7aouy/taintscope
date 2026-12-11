@@ -35,6 +35,8 @@ class FindingRow(Base):
     source_location = Column(String(256))
     flow = Column(Text)
     severity = Column(String(16), default="High")
+    cwe = Column(String(16), index=True)
+    owasp = Column(String(64))
     llm_verdict = Column(String(16))
     llm_confidence = Column(String(16))
     llm_reasoning = Column(Text)
@@ -62,6 +64,8 @@ class Database:
                     source_location=f.source_location,
                     flow=f.flow,
                     severity=f.severity,
+                    cwe=f.cwe,
+                    owasp=f.owasp,
                     llm_verdict=f.llm_verdict,
                     llm_confidence=None if f.llm_confidence is None else f"{f.llm_confidence:.2f}",
                     llm_reasoning=f.llm_reasoning,
@@ -103,6 +107,8 @@ def _row_to_dict(r: FindingRow) -> dict:
         "source_location": r.source_location,
         "flow": r.flow,
         "severity": r.severity,
+        "cwe": r.cwe,
+        "owasp": r.owasp,
         "llm_verdict": r.llm_verdict,
         "llm_confidence": r.llm_confidence,
         "llm_reasoning": r.llm_reasoning,

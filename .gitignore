@@ -26,3 +26,14 @@ php-ast/vendor/
 
 # Downloaded scan targets (WordPress plugins, etc.)
 targets/
+
+# Agent-installer config backups
+*.bak-*
+
+# Agent-integration files are first-class deliverables of THIS repo. The user's
+# global gitignore (~/.gitignore_global) excludes them by default — re-include
+# them here so they can be committed.
+!AGENTS.md
+!CLAUDE.md
+!.cursor/
+!.cursor/**

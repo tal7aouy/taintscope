@@ -22,6 +22,7 @@ from rich.console import Console
 from rich.table import Table
 
 from . import __version__
+from .taint.categories import SEVERITY_RANK
 from .taint.engine import TaintEngine, Finding
 
 console = Console()
@@ -50,11 +51,14 @@ def _print_findings(findings: List[Finding]) -> None:
     table.add_column("#", style="dim")
     table.add_column("Lang")
     table.add_column("Category")
+    table.add_column("CWE")
     table.add_column("Severity")
+    table.add_column("Conf")
     table.add_column("Source")
     table.add_column("Sink")
     table.add_column("Location")
     table.add_column("LLM", overflow="fold")
+    sev_style = {"Critical": "bold red", "High": "red", "Medium": "yellow", "Low": "dim"}
     for i, f in enumerate(findings, 1):
         llm = ""
         if f.llm_verdict:
@@ -63,7 +67,9 @@ def _print_findings(findings: List[Finding]) -> None:
             str(i),
             f.language,
             f.category,
-            f.severity,
+            f.cwe,
+            f"[{sev_style.get(f.severity, 'white')}]{f.severity}[/]",
+            "firm" if f.confidence == "firm" else "[yellow]review[/]",
             f.source,
             f.sink,
             f.sink_location or "",
@@ -86,21 +92,34 @@ def main() -> None:
 @click.argument("paths", nargs=-1, required=True)
 @click.option("--lang", type=click.Choice(["php", "python", "auto"]), default="auto")
 @click.option("--json", "json_out", type=click.Path(dir_okay=False), default=None, help="Write findings as JSON to this path.")
+@click.option("--sarif", "sarif_out", type=click.Path(dir_okay=False), default=None, help="Write findings as SARIF 2.1.0 (GitHub code scanning, VS Code).")
+@click.option("--rules", "rules_file", type=click.Path(exists=True, dir_okay=False), default=None, help="Extend built-in rules with a custom JSON rules file.")
+@click.option("--audit", is_flag=True, help="Also run structural analyzers (access control / IDOR, CSRF, weak crypto). Emits 'needs-review' candidates.")
+@click.option("--profile", type=str, default=None, help="Framework profile for --audit: auto (default), codeigniter, perfex, wordpress, generic.")
+@click.option("--min-severity", type=click.Choice(["critical", "high", "medium", "low"]), default=None, help="Only report findings at or above this severity.")
+@click.option("--fail-on", type=click.Choice(["critical", "high", "medium", "low", "any", "never"]), default="any", help="Exit non-zero when a finding at/above this severity exists (default: any).")
 @click.option("--llm", is_flag=True, help="Enable LLM-based false-positive filtering (requires OPENAI_API_KEY).")
 @click.option("--db", is_flag=True, help="Persist findings to PostgreSQL (requires TAINTSCOPE_DB_ENABLED).")
 @click.option("--quiet", is_flag=True, help="Only print findings, no banner.")
 @click.option("--verbose", is_flag=True, help="Show parse errors and skipped files.")
-def scan(paths, lang, json_out, llm, db, quiet, verbose) -> None:
+def scan(paths, lang, json_out, sarif_out, rules_file, audit, profile, min_severity, fail_on, llm, db, quiet, verbose) -> None:
     """Scan files/directories for taint vulnerabilities."""
     files = _collect_files(list(paths), lang)
     if not files:
         console.print("[red]No PHP/Python files found to scan.[/red]")
-        sys.exit(1)
+        sys.exit(2)
     if not quiet:
         console.print(f"[bold]TaintScope[/bold] v{__version__} — scanning {len(files)} file(s)")
 
-    engine = TaintEngine()
+    engine = _build_engine(rules_file, audit=audit, profile=profile)
     findings = engine.analyze_paths(files)
+    if audit and not quiet and engine.profile is not None:
+        console.print(f"[dim]Structural analyzers on (framework profile: {engine.profile.name}). "
+                      f"Candidates are marked 'needs-review'.[/dim]")
+
+    if min_severity:
+        floor = SEVERITY_RANK[min_severity.capitalize()]
+        findings = [f for f in findings if SEVERITY_RANK.get(f.severity, 0) >= floor]
 
     if verbose and engine.parse_errors:
         console.print(f"\n[dim]Skipped {len(engine.parse_errors)} file(s) due to parse errors:[/dim]")
@@ -136,7 +155,39 @@ def scan(paths, lang, json_out, llm, db, quiet, verbose) -> None:
             json.dump([x.to_dict() for x in findings], f, indent=2)
         console.print(f"[dim]Wrote {len(findings)} finding(s) to {json_out}[/dim]")
 
-    sys.exit(1 if findings else 0)
+    if sarif_out:
+        from .report import write_sarif
+
+        write_sarif(findings, sarif_out, tool_version=__version__)
+        console.print(f"[dim]Wrote SARIF report to {sarif_out}[/dim]")
+
+    sys.exit(_exit_code(findings, fail_on))
+
+
+def _build_engine(rules_file, audit=False, profile=None) -> TaintEngine:
+    kwargs = {"enable_analyzers": audit, "profile_name": profile}
+    if not rules_file:
+        return TaintEngine(**kwargs)
+    from .taint.rules import default_php_rules, default_py_rules, merge_rules_file
+
+    php_rules, py_rules = default_php_rules(), default_py_rules()
+    merge_rules_file(php_rules, py_rules, rules_file)
+    console.print(f"[dim]Loaded custom rules from {rules_file}[/dim]")
+    return TaintEngine(php_rules=php_rules, py_rules=py_rules, **kwargs)
+
+
+def _exit_code(findings: List[Finding], fail_on: str) -> int:
+    """Exit 1 if any finding meets the --fail-on threshold, else 0.
+
+    Exit code 2 is reserved for usage/parse errors so CI can tell the
+    difference between "found vulnerabilities" and "the scan itself broke".
+    """
+    if fail_on == "never" or not findings:
+        return 0
+    if fail_on == "any":
+        return 1
+    floor = SEVERITY_RANK[fail_on.capitalize()]
+    return 1 if any(SEVERITY_RANK.get(f.severity, 0) >= floor for f in findings) else 0
 
 
 @main.command()

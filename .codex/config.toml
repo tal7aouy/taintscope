@@ -1,0 +1,11 @@
+# TaintScope MCP server for OpenAI Codex.
+#
+# Codex reads MCP servers from ~/.codex/config.toml. This file is a
+# copy-paste reference; the installer (scripts/install_agents.py --codex)
+# appends this block to your real ~/.codex/config.toml, with a backup.
+#
+# Requires TaintScope on the PATH / importable: `pip install -e .` in this repo.
+
+[mcp_servers.taintscope]
+command = "python3"
+args = ["-m", "taintscope.mcp_server"]

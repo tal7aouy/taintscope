@@ -1,0 +1,45 @@
+{
+  "version": "1.0.0",
+  "name": "taintscope-skills",
+  "description": "Static taint-analysis auditing skills powered by the TaintScope engine and its MCP server.",
+  "repository": "https://github.com/tal7aouy/taintscope",
+  "total_skills": 6,
+  "skills": [
+    {
+      "name": "audit-orchestrator",
+      "source": "../skills/audit-orchestrator",
+      "category": "security-engineering",
+      "description": "Run a full app security audit end to end: detect the framework, scan with TaintScope (taint flows + structural candidates), fan out one subagent per vulnerability class/module to verify in context, persist results to memory, and produce a ranked report."
+    },
+    {
+      "name": "taint-hunt",
+      "source": "../skills/taint-hunt",
+      "category": "security-engineering",
+      "description": "Audit a PHP/Python codebase for injection-class bugs by driving the TaintScope MCP tools to trace input from source to sink, then verifying each finding before reporting it."
+    },
+    {
+      "name": "taint-triage",
+      "source": "../skills/taint-triage",
+      "category": "security-engineering",
+      "description": "Validate and prioritize TaintScope (or other SAST) findings with a consistent sanitizer/reachability/severity rubric — report, downgrade, or drop each with a defensible reason."
+    },
+    {
+      "name": "hunt-access-control",
+      "source": "../skills/hunt-access-control",
+      "category": "security-engineering",
+      "description": "Verify broken-access-control, IDOR, and CSRF candidates by reasoning about intent and object ownership on the handlers TaintScope flagged."
+    },
+    {
+      "name": "hunt-logic",
+      "source": "../skills/hunt-logic",
+      "category": "security-engineering",
+      "description": "Find the classes no scanner can: business-logic flaws, mass assignment, price/role tampering, workflow bypass, and TOCTOU race conditions — agent-reasoning-led."
+    },
+    {
+      "name": "hunt-crypto",
+      "source": "../skills/hunt-crypto",
+      "category": "security-engineering",
+      "description": "Confirm whether each weak-crypto candidate is a real security use (weak hash, insecure randomness, ECB, hard-coded key, loose hash comparison) and specify the fix."
+    }
+  ]
+}

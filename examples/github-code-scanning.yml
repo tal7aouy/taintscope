@@ -1,0 +1,47 @@
+# Copy this to .github/workflows/taintscope.yml in the repository you want to
+# scan. Findings appear on the Security -> Code scanning tab and inline on PRs.
+name: TaintScope
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 6 * * 1"   # weekly, Monday 06:00 UTC
+
+permissions:
+  contents: read
+  security-events: write  # required to upload SARIF
+
+jobs:
+  taintscope:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # Only needed if the target contains PHP.
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.1"
+          tools: composer
+
+      - name: Install TaintScope
+        run: |
+          pip install "taintscope @ git+https://github.com/tal7aouy/taintscope"
+          # If scanning PHP, also install the AST front-end:
+          # git clone --depth 1 https://github.com/tal7aouy/taintscope ts \
+          #   && composer install --no-interaction --working-dir=ts/php-ast
+
+      - name: Run TaintScope
+        # --fail-on never: let the Security tab be the gate, not the build.
+        # Swap for --fail-on high to break the build on High+ findings.
+        run: taintscope scan . --sarif taintscope.sarif --fail-on never
+
+      - name: Upload SARIF
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: taintscope.sarif

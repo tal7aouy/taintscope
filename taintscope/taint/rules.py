@@ -23,6 +23,9 @@ class Source:
     match: Optional[Callable] = None
     # For simple name-based matching.
     patterns: List[str] = field(default_factory=list)
+    # ``is_call`` marks a source that is itself a function call, e.g. PHP
+    # ``getenv('X')`` or Python ``input()`` — the return value is tainted.
+    is_call: bool = False
 
 
 @dataclass
@@ -83,6 +86,20 @@ class Rules:
                 return s
         return None
 
+    def source_call_for(self, name: Optional[str]) -> Optional[Source]:
+        """Return a call-style source (e.g. ``input()``, ``getenv()``)."""
+        if not name:
+            return None
+        low = name.lower()
+        for s in self.sources:
+            if not s.is_call:
+                continue
+            if name == s.name or name in s.patterns:
+                return s
+            if low == s.name.lower() or low in [p.lower() for p in s.patterns]:
+                return s
+        return None
+
 
 # --------------------------------------------------------------------------- #
 # PHP rules
@@ -106,14 +123,23 @@ def default_php_rules() -> Rules:
                match=lambda n: n.kind == "ArrayDimFetch" and _php_var_name(n.children[0] if n.children else None) == "$_FILES"),
         Source("$_SERVER", "http", patterns=["$_SERVER"],
                match=lambda n: n.kind == "ArrayDimFetch" and _php_var_name(n.children[0] if n.children else None) == "$_SERVER"),
+        # Call-style sources: the return value is attacker-influenced.
+        Source("getenv", "http", patterns=["getenv"], is_call=True),
+        Source("apache_request_headers", "http", patterns=["apache_request_headers", "getallheaders"], is_call=True),
     ]
 
     sinks = [
         Sink("mysqli_query", "SQLi", tainted_arg=1, patterns=["mysqli_query", "\\mysqli_query"]),
         Sink("mysql_query", "SQLi", tainted_arg=0, patterns=["mysql_query"]),
+        Sink("mysqli_multi_query", "SQLi", tainted_arg=1, patterns=["mysqli_multi_query"]),
+        Sink("pg_query", "SQLi", tainted_arg=-1, patterns=["pg_query", "pg_send_query"]),
         Sink("query", "SQLi", tainted_arg=0, patterns=["query"]),  # PDO / WP $wpdb->query
+        Sink("get_results", "SQLi", tainted_arg=0, patterns=["get_results", "get_row", "get_var", "get_col"]),  # WP $wpdb
         Sink("exec", "RCE", tainted_arg=0, patterns=["exec", "\\exec"]),  # PHP shell exec(); PDO::exec is a method call resolved separately
         Sink("eval", "RCE", tainted_arg=0, patterns=["eval"]),
+        Sink("assert", "RCE", tainted_arg=0, patterns=["assert"]),
+        Sink("create_function", "RCE", tainted_arg=1, patterns=["create_function"]),
+        Sink("call_user_func", "RCE", tainted_arg=0, patterns=["call_user_func", "call_user_func_array"]),
         Sink("system", "RCE", tainted_arg=0, patterns=["system", "\\system"]),
         Sink("shell_exec", "RCE", tainted_arg=0, patterns=["shell_exec"]),
         Sink("passthru", "RCE", tainted_arg=0, patterns=["passthru"]),
@@ -124,7 +150,11 @@ def default_php_rules() -> Rules:
         Sink("file_put_contents", "LFI", tainted_arg=1, patterns=["file_put_contents"]),
         Sink("fopen", "LFI", tainted_arg=0, patterns=["fopen"]),
         Sink("readfile", "LFI", tainted_arg=0, patterns=["readfile"]),
+        Sink("show_source", "LFI", tainted_arg=0, patterns=["show_source", "highlight_file"]),
         Sink("unlink", "LFI", tainted_arg=0, patterns=["unlink"]),
+        Sink("get_headers", "SSRF", tainted_arg=0, patterns=["get_headers"]),
+        Sink("fsockopen", "SSRF", tainted_arg=0, patterns=["fsockopen", "pfsockopen"]),
+        Sink("curl_setopt", "SSRF", tainted_arg=2, patterns=["curl_setopt"]),  # CURLOPT_URL value
         Sink("header", "HeaderInjection", tainted_arg=0, patterns=["header"]),
         Sink("echo", "XSS", tainted_arg=0, patterns=["echo", "print"]),
         Sink("printf", "XSS", tainted_arg=0, patterns=["printf", "sprintf"]),
@@ -188,16 +218,17 @@ def _php_var_name(node) -> Optional[str]:
 def default_py_rules() -> Rules:
     sources = [
         # Flask / Django / Bottle / FastAPI request objects.
-        Source("request.args", "http", patterns=["request.args", "request.form", "request.values", "request.cookies", "request.headers", "request.data", "request.json", "request.files"]),
+        Source("request.args", "http", patterns=["request.args", "request.form", "request.values", "request.cookies", "request.headers", "request.data", "request.json", "request.files", "request.get_json", "request.query_params", "request.path_params"]),
         Source("flask.request", "http", patterns=["request"]),
-        Source("input", "http", patterns=["input"]),
+        Source("input", "http", patterns=["input"], is_call=True),
+        Source("os.getenv", "http", patterns=["getenv"], is_call=True),
         Source("sys.argv", "http", patterns=["sys.argv", "argv"]),
         Source("os.environ", "http", patterns=["os.environ", "environ"]),
         Source("GET", "http", patterns=["GET", "POST", "QueryDict"]),  # Django HttpRequest
     ]
 
     sinks = [
-        Sink("execute", "SQLi", tainted_arg=0, patterns=["execute", "executemany"]),
+        Sink("execute", "SQLi", tainted_arg=0, patterns=["execute", "executemany", "executescript"]),
         Sink("cursor.execute", "SQLi", tainted_arg=0, patterns=["execute"]),
         Sink("raw", "SQLi", tainted_arg=0, patterns=["raw"]),  # Django raw queries
         Sink("os.system", "RCE", tainted_arg=0, patterns=["system"]),
@@ -206,9 +237,12 @@ def default_py_rules() -> Rules:
         Sink("eval", "RCE", tainted_arg=0, patterns=["eval"]),
         Sink("exec", "RCE", tainted_arg=0, patterns=["exec"]),
         Sink("open", "LFI", tainted_arg=0, patterns=["open", "io.open"]),
+        Sink("urlopen", "SSRF", tainted_arg=0, patterns=["urlopen", "urlretrieve"]),
         Sink("pickle.loads", "Deserialization", tainted_arg=0, patterns=["loads", "load"]),
         Sink("yaml.load", "Deserialization", tainted_arg=0, patterns=["load"]),
         Sink("render", "XSS", tainted_arg=0, patterns=["render"]),
+        Sink("render_template_string", "XSS", tainted_arg=0, patterns=["render_template_string", "from_string"]),
+        Sink("redirect", "OpenRedirect", tainted_arg=0, patterns=["redirect", "HttpResponseRedirect"]),
     ]
 
     sanitizers = [
@@ -222,3 +256,54 @@ def default_py_rules() -> Rules:
     ]
 
     return Rules(language="python", sources=sources, sinks=sinks, sanitizers=sanitizers)
+
+
+# --------------------------------------------------------------------------- #
+# Custom rule loading
+# --------------------------------------------------------------------------- #
+
+def merge_rules_file(php_rules: Rules, py_rules: Rules, path: str) -> None:
+    """Extend the default rule bundles with user-defined rules from a JSON file.
+
+    The file lets researchers add coverage for a specific framework or API
+    without editing the source. Shape::
+
+        {
+          "php": {
+            "sources": [{"name": "custom_input", "category": "http", "is_call": true}],
+            "sinks":   [{"name": "my_db_exec", "category": "SQLi", "tainted_arg": 0}],
+            "sanitizers": [{"name": "my_escape", "category": "XSS"}]
+          },
+          "python": { ... }
+        }
+
+    Only ``name`` and ``category`` are required per entry. ``patterns`` defaults
+    to ``[name]``. Entries are *added* to the built-in rules (never replace them).
+    """
+    import json
+
+    with open(path, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+
+    bundles = {"php": php_rules, "python": py_rules}
+    for lang, bundle in bundles.items():
+        spec = data.get(lang)
+        if not spec:
+            continue
+        for s in spec.get("sources", []):
+            bundle.sources.append(Source(
+                name=s["name"], category=s.get("category", "http"),
+                patterns=s.get("patterns") or [s["name"]], is_call=bool(s.get("is_call", False)),
+            ))
+        for s in spec.get("sinks", []):
+            bundle.sinks.append(Sink(
+                name=s["name"], category=s["category"],
+                tainted_arg=int(s.get("tainted_arg", 0)),
+                patterns=s.get("patterns") or [s["name"]],
+            ))
+        for s in spec.get("sanitizers", []):
+            bundle.sanitizers.append(Sanitizer(
+                name=s["name"], category=s["category"],
+                clean_arg=int(s.get("clean_arg", 0)),
+                patterns=s.get("patterns") or [s["name"]],
+            ))
